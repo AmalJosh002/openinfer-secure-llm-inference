@@ -95,3 +95,42 @@ def test_rate_limit_blocks_sixth_request(client, monkeypatch):
         statuses.append(response.status_code)
 
     assert statuses == [200, 200, 200, 200, 200, 429]
+def test_unapproved_model_is_rejected(client, monkeypatch):
+
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError(
+            "Ollama must not be called for an unapproved model"
+        )
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        unexpected_client
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={
+            "prompt": "Test model restriction",
+            "model": "unapproved-model"
+        }
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Requested model is not allowed"
+    )
+def test_metrics_without_api_key_returns_401(client):
+    response = client.get("/metrics")
+    assert response.status_code == 401
+
+
+def test_metrics_with_valid_api_key_returns_200(client):
+    response = client.get(
+        "/metrics",
+        headers={"X-API-Key": "test-secret-key"}
+    )
+
+    assert response.status_code == 200
+    assert "openinfer_requests_total" in response.text

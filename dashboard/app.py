@@ -1,4 +1,6 @@
 import time
+import os
+from pathlib import Path
 from datetime import datetime
 
 import httpx
@@ -7,6 +9,12 @@ import streamlit as st
 from prometheus_client.parser import text_string_to_metric_families
 
 API_METRICS_URL = "http://127.0.0.1:8000/metrics"
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+from dotenv import load_dotenv
+
+load_dotenv(BASE_DIR / ".env")
+API_KEY = os.getenv("OPENINFER_API_KEY", "")
 HISTORY_LIMIT = 120
 
 st.set_page_config(
@@ -25,7 +33,14 @@ if "history" not in st.session_state:
 
 
 def fetch_metrics():
-    response = httpx.get(API_METRICS_URL, timeout=5)
+    if not API_KEY:
+        raise RuntimeError("Dashboard API key is not configured")
+
+    response = httpx.get(
+        API_METRICS_URL,
+        headers={"X-API-Key": API_KEY},
+        timeout=5
+    )
     response.raise_for_status()
 
     values = {}

@@ -39,7 +39,14 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 
 RATE_LIMIT = 5
 RATE_WINDOW = 60
-
+ALLOWED_MODELS = {
+    model.strip()
+    for model in os.getenv(
+        "OPENINFER_ALLOWED_MODELS",
+        "qwen2.5:0.5b"
+    ).split(",")
+    if model.strip()
+}
 request_history = defaultdict(deque)
 
 # --------------------------------------------------
@@ -194,7 +201,10 @@ async def health():
 # Prometheus metrics endpoint
 # --------------------------------------------------
 
-@app.get("/metrics")
+@app.get(
+    "/metrics",
+    dependencies=[Depends(verify_api_key)]
+)
 async def metrics():
     CPU_USAGE.set(psutil.cpu_percent(interval=None))
     RAM_USAGE.set(psutil.virtual_memory().percent)
@@ -216,7 +226,15 @@ async def metrics():
     ]
 )
 async def generate(request: Request, payload: GenerateRequest):
-
+    if payload.model not in ALLOWED_MODELS:
+        logger.warning(
+            "model_not_allowed client_ip=%s",
+            request.client.host if request.client else "unknown"
+        )
+        raise HTTPException(
+            status_code=400,
+            detail="Requested model is not allowed"
+        )
     start_time = time.perf_counter()
     client_ip = request.client.host if request.client else "unknown"
 
