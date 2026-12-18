@@ -367,3 +367,35 @@ def test_invalid_ollama_responses_return_502(
     assert response.json()["detail"] == (
         "Ollama returned an invalid response"
     )
+
+
+def test_ollama_timeout_returns_504(client, monkeypatch):
+    import httpx
+
+    class TimeoutAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ReadTimeout("Inference timed out")
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        TimeoutAsyncClient
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "Test timeout"}
+    )
+
+    assert response.status_code == 504
+    assert response.json()["detail"] == "Ollama inference timed out"

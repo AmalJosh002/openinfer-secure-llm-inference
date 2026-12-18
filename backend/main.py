@@ -515,6 +515,20 @@ async def generate(request: Request, payload: GenerateRequest):
             detail="Ollama returned an error"
         )
 
+    except httpx.TimeoutException:
+        REQUESTS_FAILED.inc()
+
+        logger.error(
+            "ollama_timeout client_ip=%s model=%s",
+            client_ip,
+            payload.model
+        )
+
+        raise HTTPException(
+            status_code=504,
+            detail="Ollama inference timed out"
+        )
+
     except httpx.RequestError:
         REQUESTS_FAILED.inc()
 
