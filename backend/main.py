@@ -2,6 +2,7 @@ import os
 import secrets
 import time
 import logging
+from threading import Lock
 
 from pathlib import Path
 from collections import defaultdict, deque
@@ -48,6 +49,8 @@ ALLOWED_MODELS = {
     if model.strip()
 }
 request_history = defaultdict(deque)
+request_history_lock = Lock()
+rate_limit_checks = 0
 
 # --------------------------------------------------
 # Security logging
@@ -133,34 +136,50 @@ async def verify_api_key(
 # --------------------------------------------------
 
 async def enforce_rate_limit(request: Request):
+    global rate_limit_checks
+
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
 
-    history = request_history[client_ip]
+    with request_history_lock:
+        rate_limit_checks += 1
 
-    while history and now - history[0] >= RATE_WINDOW:
-        history.popleft()
+        # Periodically remove clients whose rate-limit windows expired.
+        if rate_limit_checks % 100 == 0:
+            expired_clients = [
+                ip
+                for ip, timestamps in request_history.items()
+                if not timestamps or now - timestamps[-1] >= RATE_WINDOW
+            ]
 
-    if len(history) >= RATE_LIMIT:
-        retry_after = max(
-            1,
-            int(RATE_WINDOW - (now - history[0]))
-        )
+            for ip in expired_clients:
+                request_history.pop(ip, None)
 
-        logger.warning(
-            "rate_limit_exceeded client_ip=%s",
-            client_ip
-        )
+        history = request_history[client_ip]
 
-        raise HTTPException(
-            status_code=429,
-            detail="Rate limit exceeded. Try again later.",
-            headers={"Retry-After": str(retry_after)}
-        )
+        while history and now - history[0] >= RATE_WINDOW:
+            history.popleft()
 
-    history.append(now)
+        if len(history) >= RATE_LIMIT:
+            retry_after = max(
+                1,
+                int(RATE_WINDOW - (now - history[0]))
+            )
 
-# --------------------------------------------------
+            logger.warning(
+                "rate_limit_exceeded client_ip=%s",
+                client_ip
+            )
+
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Try again later.",
+                headers={"Retry-After": str(retry_after)}
+            )
+
+        history.append(now)
+
+
 # Root endpoint
 # --------------------------------------------------
 

@@ -1,4 +1,5 @@
 import pytest
+from concurrent.futures import ThreadPoolExecutor
 from fastapi.testclient import TestClient
 
 from backend import main
@@ -178,3 +179,25 @@ def test_empty_model_name_returns_422(client):
     )
 
     assert response.status_code == 422
+
+
+
+def test_concurrent_requests_respect_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeAsyncClient)
+
+    headers = {"X-API-Key": "test-secret-key"}
+    payload = {"prompt": "Concurrent rate limit test"}
+
+    def send_request(_):
+        response = client.post(
+            "/v1/generate",
+            headers=headers,
+            json=payload
+        )
+        return response.status_code
+
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        statuses = list(executor.map(send_request, range(10)))
+
+    assert statuses.count(200) == 5
+    assert statuses.count(429) == 5
