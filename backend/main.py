@@ -1,18 +1,36 @@
-
 import os
 import secrets
 import time
 import logging
+
 from pathlib import Path
 from collections import defaultdict, deque
 from logging.handlers import RotatingFileHandler
 
 import httpx
+import psutil
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
+from backend.monitoring.metrics import (
+    REQUESTS_TOTAL,
+    REQUESTS_SUCCESS,
+    REQUESTS_FAILED,
+    INFERENCE_LATENCY,
+    TOKENS_GENERATED,
+    TOKENS_PER_SECOND,
+    CPU_USAGE,
+    RAM_USAGE
+)
+
+# --------------------------------------------------
 # Configuration
+# --------------------------------------------------
+
 BASE_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BASE_DIR / ".env")
 
@@ -24,7 +42,10 @@ RATE_WINDOW = 60
 
 request_history = defaultdict(deque)
 
+# --------------------------------------------------
 # Security logging
+# --------------------------------------------------
+
 LOG_FILE = BASE_DIR / "backend" / "monitoring" / "openinfer.log"
 LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
@@ -48,22 +69,38 @@ if not logger.handlers:
 
 logger.propagate = False
 
+# --------------------------------------------------
+# FastAPI application
+# --------------------------------------------------
+
 app = FastAPI(
     title="OpenInfer",
     description="Secure Local LLM Inference Platform",
-    version="0.5.0"
+    version="0.6.0"
 )
 
+# --------------------------------------------------
+# Request validation
+# --------------------------------------------------
 
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
-    model: str = "qwen2.5:0.5b"
+    model: str = Field(
+        default="qwen2.5:0.5b",
+        min_length=1,
+        max_length=100
+    )
 
-
+# --------------------------------------------------
 # API key authentication
+# --------------------------------------------------
+
 async def verify_api_key(
     request: Request,
-    api_key: str | None = Header(default=None, alias="X-API-Key")
+    api_key: str | None = Header(
+        default=None,
+        alias="X-API-Key"
+    )
 ):
     client_ip = request.client.host if request.client else "unknown"
 
@@ -84,8 +121,10 @@ async def verify_api_key(
             detail="Invalid or missing API key"
         )
 
-
+# --------------------------------------------------
 # IP-based rate limiting
+# --------------------------------------------------
+
 async def enforce_rate_limit(request: Request):
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
@@ -114,21 +153,29 @@ async def enforce_rate_limit(request: Request):
 
     history.append(now)
 
+# --------------------------------------------------
+# Root endpoint
+# --------------------------------------------------
 
 @app.get("/")
 async def root():
     return {
         "name": "OpenInfer",
         "status": "running",
-        "version": "0.5.0"
+        "version": "0.6.0"
     }
 
+# --------------------------------------------------
+# Health endpoint
+# --------------------------------------------------
 
 @app.get("/health")
 async def health():
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(f"{OLLAMA_URL}/api/tags")
+            response = await client.get(
+                f"{OLLAMA_URL}/api/tags"
+            )
             response.raise_for_status()
 
         return {
@@ -143,6 +190,23 @@ async def health():
             detail="Ollama is unavailable"
         )
 
+# --------------------------------------------------
+# Prometheus metrics endpoint
+# --------------------------------------------------
+
+@app.get("/metrics")
+async def metrics():
+    CPU_USAGE.set(psutil.cpu_percent(interval=None))
+    RAM_USAGE.set(psutil.virtual_memory().percent)
+
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+# --------------------------------------------------
+# LLM inference endpoint
+# --------------------------------------------------
 
 @app.post(
     "/v1/generate",
@@ -152,8 +216,11 @@ async def health():
     ]
 )
 async def generate(request: Request, payload: GenerateRequest):
+
     start_time = time.perf_counter()
     client_ip = request.client.host if request.client else "unknown"
+
+    REQUESTS_TOTAL.inc()
 
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
@@ -171,6 +238,23 @@ async def generate(request: Request, payload: GenerateRequest):
 
         latency = time.perf_counter() - start_time
 
+        token_count = result.get("eval_count", 0)
+        eval_duration = result.get("eval_duration", 0)
+
+        # Ollama reports evaluation duration in nanoseconds.
+        tokens_per_second = (
+            token_count / (eval_duration / 1_000_000_000)
+            if eval_duration > 0
+            else 0
+        )
+
+        REQUESTS_SUCCESS.inc()
+        TOKENS_GENERATED.inc(token_count)
+        TOKENS_PER_SECOND.set(tokens_per_second)
+
+        CPU_USAGE.set(psutil.cpu_percent(interval=None))
+        RAM_USAGE.set(psutil.virtual_memory().percent)
+
         logger.info(
             "inference_success client_ip=%s model=%s latency_seconds=%.3f",
             client_ip,
@@ -181,26 +265,43 @@ async def generate(request: Request, payload: GenerateRequest):
         return {
             "model": result["model"],
             "response": result["response"],
-            "done": result["done"]
+            "done": result["done"],
+            "metrics": {
+                "latency_seconds": round(latency, 3),
+                "tokens_generated": token_count,
+                "tokens_per_second": round(tokens_per_second, 2)
+            }
         }
 
     except httpx.HTTPStatusError:
+        REQUESTS_FAILED.inc()
+
         logger.error(
             "ollama_http_error client_ip=%s model=%s",
             client_ip,
             payload.model
         )
+
         raise HTTPException(
             status_code=502,
             detail="Ollama returned an error"
         )
 
     except httpx.RequestError:
+        REQUESTS_FAILED.inc()
+
         logger.error(
             "ollama_connection_error client_ip=%s",
             client_ip
         )
+
         raise HTTPException(
             status_code=503,
             detail="Cannot connect to Ollama"
         )
+
+    finally:
+        INFERENCE_LATENCY.observe(
+            time.perf_counter() - start_time
+        )
+
