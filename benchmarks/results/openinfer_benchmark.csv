@@ -1,0 +1,4 @@
+run,timestamp,model,http_status,latency_seconds,client_elapsed_seconds,tokens_generated,tokens_per_second,cpu_usage_after_percent,ram_usage_percent
+1,2026-12-18T13:11:38,qwen2.5:0.5b,200,9.651,9.656,142,14.89,2.5,69.6
+2,2026-12-18T13:11:56,qwen2.5:0.5b,200,17.458,17.461,273,15.82,1.3,69.6
+3,2026-12-18T13:12:18,qwen2.5:0.5b,200,21.589,21.592,340,15.85,2.5,69.9
