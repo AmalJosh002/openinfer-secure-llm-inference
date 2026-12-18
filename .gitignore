@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets
+.env
+.env.*
+
+# Logs
+*.log
+
+# Backups and temporary files
+*.backup
+*.logging-backup
+*.tmp
+
+# OS files
+.DS_Store.venv/
+__pycache__/
+*.py[cod]
+.env
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
