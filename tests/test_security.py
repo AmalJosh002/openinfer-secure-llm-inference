@@ -201,3 +201,14 @@ def test_concurrent_requests_respect_rate_limit(client, monkeypatch):
 
     assert statuses.count(200) == 5
     assert statuses.count(429) == 5
+
+
+def test_oversized_http_body_returns_413(client):
+    response = client.post(
+        "/v1/generate",
+        content=b"x" * 17000,
+        headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Request body too large"

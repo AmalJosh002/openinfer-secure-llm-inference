@@ -40,6 +40,7 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 
 RATE_LIMIT = 5
 RATE_WINDOW = 60
+MAX_REQUEST_BODY_BYTES = 16 * 1024
 ALLOWED_MODELS = {
     model.strip()
     for model in os.getenv(
@@ -87,6 +88,94 @@ app = FastAPI(
     title="OpenInfer",
     description="Secure Local LLM Inference Platform",
     version="0.6.0"
+)
+
+
+# --------------------------------------------------
+# HTTP request-body size protection
+# --------------------------------------------------
+
+class RequestSizeLimitMiddleware:
+    def __init__(self, app, max_body_size: int):
+        self.app = app
+        self.max_body_size = max_body_size
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in {
+            "POST", "PUT", "PATCH"
+        }:
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        content_length = headers.get(b"content-length")
+
+        if content_length:
+            try:
+                if int(content_length) > self.max_body_size:
+                    await self.reject_request(send)
+                    return
+            except ValueError:
+                pass
+
+        body = bytearray()
+
+        while True:
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            if message["type"] != "http.request":
+                continue
+
+            body.extend(message.get("body", b""))
+
+            if len(body) > self.max_body_size:
+                await self.reject_request(send)
+                return
+
+            if not message.get("more_body", False):
+                break
+
+        replayed = False
+
+        async def replay_receive():
+            nonlocal replayed
+
+            if not replayed:
+                replayed = True
+                return {
+                    "type": "http.request",
+                    "body": bytes(body),
+                    "more_body": False
+                }
+
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    async def reject_request(self, send):
+        payload = b'{"detail":"Request body too large"}'
+
+        await send({
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode())
+            ]
+        })
+
+        await send({
+            "type": "http.response.body",
+            "body": payload
+        })
+
+
+app.add_middleware(
+    RequestSizeLimitMiddleware,
+    max_body_size=MAX_REQUEST_BODY_BYTES
 )
 
 # --------------------------------------------------
