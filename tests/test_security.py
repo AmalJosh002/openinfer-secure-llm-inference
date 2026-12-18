@@ -134,3 +134,47 @@ def test_metrics_with_valid_api_key_returns_200(client):
 
     assert response.status_code == 200
     assert "openinfer_requests_total" in response.text
+def test_oversized_prompt_returns_422(client):
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "A" * 4001}
+    )
+
+    assert response.status_code == 422
+
+
+def test_non_string_prompt_returns_422(client):
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": 12345}
+    )
+
+    assert response.status_code == 422
+
+
+def test_malformed_json_returns_422(client):
+    response = client.post(
+        "/v1/generate",
+        headers={
+            "X-API-Key": "test-secret-key",
+            "Content-Type": "application/json"
+        },
+        content='{"prompt": '
+    )
+
+    assert response.status_code == 422
+
+
+def test_empty_model_name_returns_422(client):
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={
+            "prompt": "Test model validation",
+            "model": ""
+        }
+    )
+
+    assert response.status_code == 422
