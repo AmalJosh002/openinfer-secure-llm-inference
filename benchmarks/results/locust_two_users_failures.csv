@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,/v1/generate,"CatchResponseError('HTTP 429: {""detail"":""Rate limit exceeded. Try again later.""}')",1,2026-12-18T07:54:07Z,2026-12-18T07:54:07Z
