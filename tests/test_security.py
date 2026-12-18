@@ -224,3 +224,74 @@ def test_security_headers_are_present(client):
     assert response.headers["cache-control"] == "no-store"
     assert "default-src" in response.headers["content-security-policy"]
     assert "permissions-policy" in response.headers
+
+
+def test_ollama_http_error_returns_502(client, monkeypatch):
+    import httpx
+
+    class FailingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            request = httpx.Request(
+                "POST",
+                "http://127.0.0.1:11434/api/generate"
+            )
+            response = httpx.Response(500, request=request)
+            response.raise_for_status()
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        FailingAsyncClient
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "Test"}
+    )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Ollama returned an error"
+
+
+def test_ollama_connection_error_returns_503(client, monkeypatch):
+    import httpx
+
+    class FailingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectError(
+                "Connection refused"
+            )
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        FailingAsyncClient
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "Test"}
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Cannot connect to Ollama"
