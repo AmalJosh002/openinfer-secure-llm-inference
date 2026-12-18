@@ -246,6 +246,32 @@ class GenerateRequest(BaseModel):
         max_length=100
     )
 
+
+class InvalidOllamaResponse(Exception):
+    pass
+
+
+def validate_ollama_response(result):
+    if not isinstance(result, dict):
+        raise InvalidOllamaResponse
+
+    if not isinstance(result.get("model"), str) or not result["model"]:
+        raise InvalidOllamaResponse
+
+    if not isinstance(result.get("response"), str):
+        raise InvalidOllamaResponse
+
+    if not isinstance(result.get("done"), bool):
+        raise InvalidOllamaResponse
+
+    for field in ("eval_count", "eval_duration"):
+        value = result.get(field, 0)
+
+        if type(value) is not int or value < 0:
+            raise InvalidOllamaResponse
+
+    return result
+
 # --------------------------------------------------
 # API key authentication
 # --------------------------------------------------
@@ -416,7 +442,13 @@ async def generate(request: Request, payload: GenerateRequest):
             )
 
             response.raise_for_status()
-            result = response.json()
+
+            try:
+                result = response.json()
+            except (ValueError, TypeError) as exc:
+                raise InvalidOllamaResponse from exc
+
+            result = validate_ollama_response(result)
 
         latency = time.perf_counter() - start_time
 
@@ -454,6 +486,20 @@ async def generate(request: Request, payload: GenerateRequest):
                 "tokens_per_second": round(tokens_per_second, 2)
             }
         }
+
+    except InvalidOllamaResponse:
+        REQUESTS_FAILED.inc()
+
+        logger.error(
+            "ollama_invalid_response client_ip=%s model=%s",
+            client_ip,
+            payload.model
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail="Ollama returned an invalid response"
+        )
 
     except httpx.HTTPStatusError:
         REQUESTS_FAILED.inc()

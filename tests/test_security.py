@@ -295,3 +295,75 @@ def test_ollama_connection_error_returns_503(client, monkeypatch):
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Cannot connect to Ollama"
+
+
+@pytest.mark.parametrize("bad_payload", [
+    "__MALFORMED_JSON__",
+    None,
+    [],
+    {"response": "Hello", "done": True},
+    {"model": "qwen2.5:0.5b", "done": True},
+    {"model": "qwen2.5:0.5b", "response": "Hello"},
+    {"model": "qwen2.5:0.5b", "response": 123, "done": True},
+    {"model": "qwen2.5:0.5b", "response": "Hello", "done": "true"},
+    {
+        "model": "qwen2.5:0.5b",
+        "response": "Hello",
+        "done": True,
+        "eval_count": -1
+    },
+    {
+        "model": "qwen2.5:0.5b",
+        "response": "Hello",
+        "done": True,
+        "eval_duration": 1.5
+    },
+    {
+        "model": "qwen2.5:0.5b",
+        "response": "Hello",
+        "done": True,
+        "eval_count": True
+    }
+])
+def test_invalid_ollama_responses_return_502(
+    client, monkeypatch, bad_payload
+):
+    class BadResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            if bad_payload == "__MALFORMED_JSON__":
+                raise ValueError("Invalid JSON")
+
+            return bad_payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            return BadResponse()
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        FakeAsyncClient
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "Test malformed response"}
+    )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "Ollama returned an invalid response"
+    )
