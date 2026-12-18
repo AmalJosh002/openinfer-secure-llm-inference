@@ -212,3 +212,15 @@ def test_oversized_http_body_returns_413(client):
 
     assert response.status_code == 413
     assert response.json()["detail"] == "Request body too large"
+
+
+def test_security_headers_are_present(client):
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["cache-control"] == "no-store"
+    assert "default-src" in response.headers["content-security-policy"]
+    assert "permissions-policy" in response.headers
