@@ -253,6 +253,8 @@ def test_ollama_http_error_returns_502(client, monkeypatch):
         FailingAsyncClient
     )
 
+    failures_before = main.FAILED_REQUESTS_BY_REASON.labels(reason="http_error")._value.get()
+
     response = client.post(
         "/v1/generate",
         headers={"X-API-Key": "test-secret-key"},
@@ -260,6 +262,8 @@ def test_ollama_http_error_returns_502(client, monkeypatch):
     )
 
     assert response.status_code == 502
+    failures_after = main.FAILED_REQUESTS_BY_REASON.labels(reason="http_error")._value.get()
+    assert failures_after == failures_before + 1
     assert response.json()["detail"] == "Ollama returned an error"
 
 
@@ -287,6 +291,8 @@ def test_ollama_connection_error_returns_503(client, monkeypatch):
         FailingAsyncClient
     )
 
+    failures_before = main.FAILED_REQUESTS_BY_REASON.labels(reason="connection_error")._value.get()
+
     response = client.post(
         "/v1/generate",
         headers={"X-API-Key": "test-secret-key"},
@@ -294,6 +300,8 @@ def test_ollama_connection_error_returns_503(client, monkeypatch):
     )
 
     assert response.status_code == 503
+    failures_after = main.FAILED_REQUESTS_BY_REASON.labels(reason="connection_error")._value.get()
+    assert failures_after == failures_before + 1
     assert response.json()["detail"] == "Cannot connect to Ollama"
 
 
@@ -357,6 +365,8 @@ def test_invalid_ollama_responses_return_502(
         FakeAsyncClient
     )
 
+    failures_before = main.FAILED_REQUESTS_BY_REASON.labels(reason="invalid_response")._value.get()
+
     response = client.post(
         "/v1/generate",
         headers={"X-API-Key": "test-secret-key"},
@@ -364,6 +374,8 @@ def test_invalid_ollama_responses_return_502(
     )
 
     assert response.status_code == 502
+    failures_after = main.FAILED_REQUESTS_BY_REASON.labels(reason="invalid_response")._value.get()
+    assert failures_after == failures_before + 1
     assert response.json()["detail"] == (
         "Ollama returned an invalid response"
     )
@@ -391,6 +403,8 @@ def test_ollama_timeout_returns_504(client, monkeypatch):
         TimeoutAsyncClient
     )
 
+    failures_before = main.FAILED_REQUESTS_BY_REASON.labels(reason="timeout")._value.get()
+
     response = client.post(
         "/v1/generate",
         headers={"X-API-Key": "test-secret-key"},
@@ -398,4 +412,6 @@ def test_ollama_timeout_returns_504(client, monkeypatch):
     )
 
     assert response.status_code == 504
+    failures_after = main.FAILED_REQUESTS_BY_REASON.labels(reason="timeout")._value.get()
+    assert failures_after == failures_before + 1
     assert response.json()["detail"] == "Ollama inference timed out"

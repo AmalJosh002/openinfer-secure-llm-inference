@@ -47,3 +47,11 @@ RAM_USAGE = Gauge(
     "openinfer_ram_usage_percent",
     "System RAM utilization percentage"
 )
+
+
+# Failed inference requests grouped by failure category
+FAILED_REQUESTS_BY_REASON = Counter(
+    "openinfer_failed_requests_by_reason_total",
+    "Failed inference requests grouped by failure category",
+    ["reason"]
+)

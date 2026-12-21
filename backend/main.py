@@ -25,7 +25,8 @@ from backend.monitoring.metrics import (
     TOKENS_GENERATED,
     TOKENS_PER_SECOND,
     CPU_USAGE,
-    RAM_USAGE
+    RAM_USAGE,
+    FAILED_REQUESTS_BY_REASON
 )
 
 # --------------------------------------------------
@@ -489,6 +490,7 @@ async def generate(request: Request, payload: GenerateRequest):
 
     except InvalidOllamaResponse:
         REQUESTS_FAILED.inc()
+        FAILED_REQUESTS_BY_REASON.labels(reason="invalid_response").inc()
 
         logger.error(
             "ollama_invalid_response client_ip=%s model=%s",
@@ -503,6 +505,7 @@ async def generate(request: Request, payload: GenerateRequest):
 
     except httpx.HTTPStatusError:
         REQUESTS_FAILED.inc()
+        FAILED_REQUESTS_BY_REASON.labels(reason="http_error").inc()
 
         logger.error(
             "ollama_http_error client_ip=%s model=%s",
@@ -517,6 +520,7 @@ async def generate(request: Request, payload: GenerateRequest):
 
     except httpx.TimeoutException:
         REQUESTS_FAILED.inc()
+        FAILED_REQUESTS_BY_REASON.labels(reason="timeout").inc()
 
         logger.error(
             "ollama_timeout client_ip=%s model=%s",
@@ -531,6 +535,7 @@ async def generate(request: Request, payload: GenerateRequest):
 
     except httpx.RequestError:
         REQUESTS_FAILED.inc()
+        FAILED_REQUESTS_BY_REASON.labels(reason="connection_error").inc()
 
         logger.error(
             "ollama_connection_error client_ip=%s",
