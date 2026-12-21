@@ -575,6 +575,20 @@ async def generate(request: Request, payload: GenerateRequest):
             detail="Cannot connect to Ollama"
         )
 
+    except Exception:
+        REQUESTS_FAILED.inc()
+        FAILED_REQUESTS_BY_REASON.labels(reason="internal_error").inc()
+
+        logger.error(
+            "inference_internal_error client_ip=%s",
+            client_ip
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Internal inference error"
+        )
+
     finally:
         with inference_lock:
             active_inferences -= 1

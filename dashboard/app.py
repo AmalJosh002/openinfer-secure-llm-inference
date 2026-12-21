@@ -157,7 +157,8 @@ def monitoring_dashboard():
             "connection_error",
             "http_error",
             "invalid_response",
-            "concurrency_limit"
+            "concurrency_limit",
+            "internal_error"
         ]
 
         failure_data = {

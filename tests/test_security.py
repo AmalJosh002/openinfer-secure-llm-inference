@@ -608,3 +608,58 @@ def test_health_detects_ollama_failure_and_recovers(
 
     assert recovered_response.status_code == 200
     assert recovered_response.json()["status"] == "healthy"
+
+def test_unexpected_inference_error_returns_500_and_releases_slot(
+    monkeypatch
+):
+    monkeypatch.setattr(main, "API_KEY", "test-secret-key")
+    main.request_history.clear()
+
+    class UnexpectedAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            raise RuntimeError("Unexpected internal failure")
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        UnexpectedAsyncClient
+    )
+
+    failed_before = main.REQUESTS_FAILED._value.get()
+    internal_before = (
+        main.FAILED_REQUESTS_BY_REASON
+        .labels(reason="internal_error")
+        ._value.get()
+    )
+    active_before = main.ACTIVE_INFERENCES._value.get()
+
+    with TestClient(
+        main.app,
+        raise_server_exceptions=False
+    ) as test_client:
+        response = test_client.post(
+            "/v1/generate",
+            headers={"X-API-Key": "test-secret-key"},
+            json={"prompt": "Test unexpected error"}
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Internal inference error"
+    assert main.REQUESTS_FAILED._value.get() == failed_before + 1
+    assert (
+        main.FAILED_REQUESTS_BY_REASON
+        .labels(reason="internal_error")
+        ._value.get()
+        == internal_before + 1
+    )
+    assert main.active_inferences == 0
+    assert main.ACTIVE_INFERENCES._value.get() == active_before
