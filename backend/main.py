@@ -26,7 +26,9 @@ from backend.monitoring.metrics import (
     TOKENS_PER_SECOND,
     CPU_USAGE,
     RAM_USAGE,
-    FAILED_REQUESTS_BY_REASON
+    FAILED_REQUESTS_BY_REASON,
+    ACTIVE_INFERENCES,
+    INFERENCE_CAPACITY
 )
 
 # --------------------------------------------------
@@ -56,6 +58,7 @@ ALLOWED_MODELS = {
 request_history = defaultdict(deque)
 request_history_lock = Lock()
 rate_limit_checks = 0
+INFERENCE_CAPACITY.set(MAX_CONCURRENT_INFERENCES)
 active_inferences = 0
 inference_lock = Lock()
 
@@ -451,6 +454,7 @@ async def generate(request: Request, payload: GenerateRequest):
             )
 
         active_inferences += 1
+        ACTIVE_INFERENCES.inc()
 
     start_time = time.perf_counter()
     client_ip = request.client.host if request.client else "unknown"
@@ -574,6 +578,7 @@ async def generate(request: Request, payload: GenerateRequest):
     finally:
         with inference_lock:
             active_inferences -= 1
+            ACTIVE_INFERENCES.dec()
 
         INFERENCE_LATENCY.observe(
             time.perf_counter() - start_time

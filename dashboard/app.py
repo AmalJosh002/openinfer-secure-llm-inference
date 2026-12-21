@@ -6,7 +6,7 @@ from datetime import datetime
 import httpx
 import pandas as pd
 import streamlit as st
-from prometheus_client.parser import text_string_to_metric_families
+from dashboard.metrics_parser import parse_metrics
 
 API_METRICS_URL = "http://127.0.0.1:8000/metrics"
 
@@ -43,20 +43,14 @@ def fetch_metrics():
     )
     response.raise_for_status()
 
-    values = {}
-
-    for family in text_string_to_metric_families(response.text):
-        for sample in family.samples:
-            values[sample.name] = sample.value
-
-    return values
+    return parse_metrics(response.text)
 
 
 @st.fragment(run_every="5s")
 def monitoring_dashboard():
 
     try:
-        metrics = fetch_metrics()
+        metrics, failure_reasons = fetch_metrics()
 
         requests_total = metrics.get("openinfer_requests_total", 0)
         requests_success = metrics.get(
@@ -75,6 +69,13 @@ def monitoring_dashboard():
 
         cpu_usage = metrics.get("openinfer_cpu_usage_percent", 0)
         ram_usage = metrics.get("openinfer_ram_usage_percent", 0)
+
+        active_inferences = metrics.get(
+            "openinfer_active_inferences", 0
+        )
+        inference_capacity = metrics.get(
+            "openinfer_inference_capacity", 1
+        )
 
         latency_sum = metrics.get(
             "openinfer_inference_latency_seconds_sum", 0
@@ -127,6 +128,54 @@ def monitoring_dashboard():
         c3.metric("Generation speed", f"{tokens_per_second:.2f} t/s")
 
         st.divider()
+
+        # Inference capacity
+        st.markdown("### Inference Capacity")
+
+        capacity_col1, capacity_col2 = st.columns(2)
+        capacity_col1.metric(
+            "Active inferences",
+            f"{active_inferences:.0f}"
+        )
+        capacity_col2.metric(
+            "Maximum concurrent inferences",
+            f"{inference_capacity:.0f}"
+        )
+
+        capacity_ratio = (
+            active_inferences / inference_capacity
+            if inference_capacity > 0 else 0
+        )
+        st.progress(min(max(capacity_ratio, 0), 1))
+
+        # Failure categories
+        st.divider()
+        st.markdown("### Failed Requests by Category")
+
+        expected_reasons = [
+            "timeout",
+            "connection_error",
+            "http_error",
+            "invalid_response",
+            "concurrency_limit"
+        ]
+
+        failure_data = {
+            reason: failure_reasons.get(reason, 0)
+            for reason in expected_reasons
+        }
+
+        failure_df = pd.DataFrame(
+            {
+                "Failed requests": failure_data
+            }
+        )
+
+        st.bar_chart(failure_df)
+
+        st.caption(
+            f"Total categorized failures: {sum(failure_data.values()):.0f}"
+        )
 
         # System resource charts
         st.markdown("### System Resource Utilization")

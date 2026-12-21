@@ -55,3 +55,16 @@ FAILED_REQUESTS_BY_REASON = Counter(
     "Failed inference requests grouped by failure category",
     ["reason"]
 )
+
+
+# Currently active inference requests
+ACTIVE_INFERENCES = Gauge(
+    "openinfer_active_inferences",
+    "Number of currently active inference requests"
+)
+
+# Configured maximum concurrent inference requests
+INFERENCE_CAPACITY = Gauge(
+    "openinfer_inference_capacity",
+    "Maximum allowed concurrent inference requests"
+)
