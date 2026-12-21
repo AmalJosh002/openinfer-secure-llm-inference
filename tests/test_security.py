@@ -523,3 +523,88 @@ def test_concurrency_slot_released_after_timeout(client, monkeypatch):
 
     assert recovery_response.status_code == 200
     assert main.active_inferences == 0
+
+
+def test_health_returns_healthy_when_ollama_is_available(
+    client, monkeypatch
+):
+    class HealthyAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        HealthyAsyncClient
+    )
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "healthy",
+        "ollama": "connected"
+    }
+
+
+def test_health_detects_ollama_failure_and_recovers(
+    client, monkeypatch
+):
+    import httpx
+
+    class UnavailableAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, *args, **kwargs):
+            raise httpx.ConnectError("Connection refused")
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        UnavailableAsyncClient
+    )
+
+    failed_response = client.get("/health")
+
+    assert failed_response.status_code == 503
+    assert failed_response.json()["detail"] == "Ollama is unavailable"
+
+    class RecoveredAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        RecoveredAsyncClient
+    )
+
+    recovered_response = client.get("/health")
+
+    assert recovered_response.status_code == 200
+    assert recovered_response.json()["status"] == "healthy"
