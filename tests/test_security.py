@@ -1,4 +1,6 @@
 import pytest
+import asyncio
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from fastapi.testclient import TestClient
 
@@ -415,3 +417,109 @@ def test_ollama_timeout_returns_504(client, monkeypatch):
     failures_after = main.FAILED_REQUESTS_BY_REASON.labels(reason="timeout")._value.get()
     assert failures_after == failures_before + 1
     assert response.json()["detail"] == "Ollama inference timed out"
+
+def test_concurrent_inference_limit(client, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    monkeypatch.setattr(main, "MAX_CONCURRENT_INFERENCES", 1)
+
+    class SlowAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            started.set()
+            completed = await asyncio.to_thread(
+                release.wait,
+                timeout=5
+            )
+            assert completed, "Timed out waiting to release inference"
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        SlowAsyncClient
+    )
+
+    headers = {"X-API-Key": "test-secret-key"}
+    payload = {"prompt": "Concurrency test"}
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first_request = executor.submit(
+            client.post,
+            "/v1/generate",
+            headers=headers,
+            json=payload
+        )
+
+        assert started.wait(timeout=5), "First inference did not start"
+
+        second_response = client.post(
+            "/v1/generate",
+            headers=headers,
+            json=payload
+        )
+
+        assert second_response.status_code == 503
+
+        release.set()
+        first_response = first_request.result(timeout=10)
+
+    assert first_response.status_code == 200
+    assert main.active_inferences == 0
+
+
+
+def test_concurrency_slot_released_after_timeout(client, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(main, "MAX_CONCURRENT_INFERENCES", 1)
+
+    class TimeoutAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ReadTimeout("Simulated timeout")
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        TimeoutAsyncClient
+    )
+
+    headers = {"X-API-Key": "test-secret-key"}
+
+    failed_response = client.post(
+        "/v1/generate",
+        headers=headers,
+        json={"prompt": "Simulate timeout"}
+    )
+
+    assert failed_response.status_code == 504
+    assert main.active_inferences == 0
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeAsyncClient)
+
+    recovery_response = client.post(
+        "/v1/generate",
+        headers=headers,
+        json={"prompt": "Recovery test"}
+    )
+
+    assert recovery_response.status_code == 200
+    assert main.active_inferences == 0

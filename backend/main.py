@@ -42,6 +42,9 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 RATE_LIMIT = 5
 RATE_WINDOW = 60
 MAX_REQUEST_BODY_BYTES = 16 * 1024
+MAX_CONCURRENT_INFERENCES = max(
+    1, int(os.getenv("OPENINFER_MAX_CONCURRENT_INFERENCES", "1"))
+)
 ALLOWED_MODELS = {
     model.strip()
     for model in os.getenv(
@@ -53,6 +56,8 @@ ALLOWED_MODELS = {
 request_history = defaultdict(deque)
 request_history_lock = Lock()
 rate_limit_checks = 0
+active_inferences = 0
+inference_lock = Lock()
 
 # --------------------------------------------------
 # Security logging
@@ -426,10 +431,29 @@ async def generate(request: Request, payload: GenerateRequest):
             status_code=400,
             detail="Requested model is not allowed"
         )
-    start_time = time.perf_counter()
-    client_ip = request.client.host if request.client else "unknown"
+    global active_inferences
 
     REQUESTS_TOTAL.inc()
+
+    with inference_lock:
+        if active_inferences >= MAX_CONCURRENT_INFERENCES:
+            REQUESTS_FAILED.inc()
+            FAILED_REQUESTS_BY_REASON.labels(
+                reason="concurrency_limit"
+            ).inc()
+            logger.warning(
+                "inference_rejected reason=concurrency_limit"
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Inference capacity reached; try again shortly",
+                headers={"Retry-After": "5"}
+            )
+
+        active_inferences += 1
+
+    start_time = time.perf_counter()
+    client_ip = request.client.host if request.client else "unknown"
 
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
@@ -548,6 +572,9 @@ async def generate(request: Request, payload: GenerateRequest):
         )
 
     finally:
+        with inference_lock:
+            active_inferences -= 1
+
         INFERENCE_LATENCY.observe(
             time.perf_counter() - start_time
         )
