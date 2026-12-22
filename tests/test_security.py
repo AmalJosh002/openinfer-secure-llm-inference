@@ -1117,3 +1117,31 @@ def test_rate_limiter_admits_new_client_after_expired_entry_cleanup(
     assert "192.0.2.20" in main.request_history
     assert "192.0.2.30" in main.request_history
     assert len(main.request_history) == 2
+
+
+def test_oversized_request_includes_security_headers(client):
+    response = client.post(
+        "/v1/generate",
+        content=b"x" * (main.MAX_REQUEST_BODY_BYTES + 1),
+        headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 413
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["cache-control"] == "no-store"
+    assert "content-security-policy" in response.headers
+
+
+def test_authentication_failure_includes_security_headers(client):
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "incorrect-key"},
+        json={"prompt": "Hello"}
+    )
+
+    assert response.status_code == 401
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["cache-control"] == "no-store"
+    assert "permissions-policy" in response.headers
