@@ -117,16 +117,39 @@ class RequestSizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        headers = dict(scope.get("headers", []))
-        content_length = headers.get(b"content-length")
+        content_lengths = [
+            value
+            for name, value in scope.get("headers", [])
+            if name.lower() == b"content-length"
+        ]
 
-        if content_length:
+        if len(content_lengths) > 1:
+            await self.reject_request(
+                send, status_code=400,
+                detail="Duplicate Content-Length header"
+            )
+            return
+
+        if content_lengths:
             try:
-                if int(content_length) > self.max_body_size:
-                    await self.reject_request(send)
-                    return
+                content_length = int(content_lengths[0])
             except ValueError:
-                pass
+                await self.reject_request(
+                    send, status_code=400,
+                    detail="Invalid Content-Length header"
+                )
+                return
+
+            if content_length < 0:
+                await self.reject_request(
+                    send, status_code=400,
+                    detail="Invalid Content-Length header"
+                )
+                return
+
+            if content_length > self.max_body_size:
+                await self.reject_request(send)
+                return
 
         body = bytearray()
 
@@ -167,12 +190,16 @@ class RequestSizeLimitMiddleware:
 
         await self.app(scope, replay_receive, send)
 
-    async def reject_request(self, send):
-        payload = b'{"detail":"Request body too large"}'
+    async def reject_request(
+        self, send, status_code=413, detail="Request body too large"
+    ):
+        payload = (
+            '{"detail":"' + detail + '"}'
+        ).encode()
 
         await send({
             "type": "http.response.start",
-            "status": 413,
+            "status": status_code,
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(payload)).encode())

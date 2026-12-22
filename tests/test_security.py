@@ -1238,3 +1238,90 @@ def test_unexpected_json_fields_are_rejected(client, monkeypatch):
     )
 
     assert response.status_code == 422
+
+
+def test_generate_endpoint_rejects_get_method(client):
+    response = client.get(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"}
+    )
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE"])
+def test_generate_endpoint_rejects_unsupported_methods(client, method):
+    response = client.request(
+        method,
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "Hello"}
+    )
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+
+
+def test_generate_endpoint_rejects_head_method(client):
+    response = client.head(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"}
+    )
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+
+
+
+def test_generate_endpoint_rejects_options_method(client):
+    response = client.options(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"}
+    )
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+
+def test_duplicate_content_length_headers_return_400():
+    async def run_test():
+        downstream_called = False
+        sent_messages = []
+
+        async def receive():
+            return {
+                "type": "http.request",
+                "body": b"",
+                "more_body": False
+            }
+
+        async def send(message):
+            sent_messages.append(message)
+
+        async def downstream(scope, receive, send):
+            nonlocal downstream_called
+            downstream_called = True
+
+        middleware = main.RequestSizeLimitMiddleware(
+            downstream,
+            max_body_size=main.MAX_REQUEST_BODY_BYTES
+        )
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "headers": [
+                (b"content-length", b"1"),
+                (b"content-length", b"1")
+            ],
+            "path": "/v1/generate"
+        }
+
+        await middleware(scope, receive, send)
+
+        assert downstream_called is False
+        assert sent_messages[0]["status"] == 400
+        assert b"Duplicate Content-Length" in sent_messages[1]["body"]
+
+    asyncio.run(run_test())
