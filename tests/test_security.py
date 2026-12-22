@@ -1145,3 +1145,96 @@ def test_authentication_failure_includes_security_headers(client):
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["cache-control"] == "no-store"
     assert "permissions-policy" in response.headers
+
+
+def test_unsupported_content_type_returns_422(client, monkeypatch):
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError(
+            "Ollama must not be called for an unsupported content type"
+        )
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        unexpected_client
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={
+            "X-API-Key": "test-secret-key",
+            "Content-Type": "text/plain"
+        },
+        content="This is not JSON"
+    )
+
+    assert response.status_code == 422
+
+
+def test_empty_request_body_returns_422(client, monkeypatch):
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError(
+            "Ollama must not be called for an empty request body"
+        )
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        unexpected_client
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        content=b""
+    )
+
+    assert response.status_code == 422
+
+
+def test_truncated_json_returns_422(client, monkeypatch):
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError(
+            "Ollama must not be called for truncated JSON"
+        )
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        unexpected_client
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={
+            "X-API-Key": "test-secret-key",
+            "Content-Type": "application/json"
+        },
+        content=b'{"prompt": "Hello"'
+    )
+
+    assert response.status_code == 422
+
+
+def test_unexpected_json_fields_are_rejected(client, monkeypatch):
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError(
+            "Ollama must not be called for unexpected JSON fields"
+        )
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        unexpected_client
+    )
+
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={
+            "prompt": "Hello",
+            "admin": True
+        }
+    )
+
+    assert response.status_code == 422

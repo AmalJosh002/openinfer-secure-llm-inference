@@ -14,7 +14,7 @@ import psutil
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 from backend.monitoring.metrics import (
@@ -251,6 +251,8 @@ app.add_middleware(SecurityHeadersMiddleware)
 # --------------------------------------------------
 
 class GenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     prompt: str = Field(min_length=1, max_length=4000)
     model: str = Field(
         default="qwen2.5:0.5b",
