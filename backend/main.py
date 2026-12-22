@@ -12,7 +12,7 @@ import httpx
 import psutil
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Depends, Header, Request
+from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
@@ -43,6 +43,7 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 
 RATE_LIMIT = 5
 RATE_WINDOW = 60
+MAX_TRACKED_CLIENTS = 1024
 MAX_REQUEST_BODY_BYTES = 16 * 1024
 MAX_CONCURRENT_INFERENCES = max(
     1, int(os.getenv("OPENINFER_MAX_CONCURRENT_INFERENCES", "1"))
@@ -138,11 +139,13 @@ class RequestSizeLimitMiddleware:
             if message["type"] != "http.request":
                 continue
 
-            body.extend(message.get("body", b""))
+            chunk = message.get("body", b"")
 
-            if len(body) > self.max_body_size:
+            if len(body) + len(chunk) > self.max_body_size:
                 await self.reject_request(send)
                 return
+
+            body.extend(chunk)
 
             if not message.get("more_body", False):
                 break
@@ -285,13 +288,7 @@ def validate_ollama_response(result):
 # API key authentication
 # --------------------------------------------------
 
-async def verify_api_key(
-    request: Request,
-    api_key: str | None = Header(
-        default=None,
-        alias="X-API-Key"
-    )
-):
+async def verify_api_key(request: Request):
     client_ip = request.client.host if request.client else "unknown"
 
     if not API_KEY:
@@ -301,7 +298,21 @@ async def verify_api_key(
             detail="API authentication is not configured"
         )
 
-    if not api_key or not secrets.compare_digest(api_key, API_KEY):
+    api_key_values = request.headers.getlist("x-api-key")
+
+    if len(api_key_values) != 1 or not api_key_values[0]:
+        logger.warning(
+            "authentication_failed client_ip=%s",
+            client_ip
+        )
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key"
+        )
+
+    api_key = api_key_values[0]
+
+    if not secrets.compare_digest(api_key, API_KEY):
         logger.warning(
             "authentication_failed client_ip=%s",
             client_ip
@@ -335,7 +346,18 @@ async def enforce_rate_limit(request: Request):
             for ip in expired_clients:
                 request_history.pop(ip, None)
 
-        history = request_history[client_ip]
+        history = request_history.get(client_ip)
+
+        if history is None:
+            if len(request_history) >= MAX_TRACKED_CLIENTS:
+                logger.warning("rate_limit_capacity_reached")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Rate-limit capacity reached; try again shortly",
+                    headers={"Retry-After": "5"}
+                )
+
+            history = request_history[client_ip] = deque()
 
         while history and now - history[0] >= RATE_WINDOW:
             history.popleft()

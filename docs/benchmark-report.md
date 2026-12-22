@@ -139,6 +139,10 @@ These results should be interpreted as preliminary development benchmarks.
 
 Important limitations include:
 
+- The rate limiter is configured for 5 requests per 60-second window per client IP.
+- The rate limiter has a maximum tracking capacity of 1,024 client IPs per process.
+- New clients can receive HTTP 503 when tracking capacity is exhausted.
+- Rate-limit state is held in process memory and is not shared across multiple workers or instances.
 - The tests used a small number of requests.
 - The inference engine ran locally on a CPU.
 - The machine has limited RAM and processing capacity.

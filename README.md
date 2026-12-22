@@ -378,6 +378,10 @@ OpenInfer is currently a local development and experimentation project, not a pr
 
 Important limitations include:
 
+- Rate limiting allows 5 requests per 60-second window per client IP.
+- The rate limiter tracks a maximum of 1,024 client IPs per process.
+- Clients exceeding their individual request limit receive HTTP 429.
+- When tracking capacity is exhausted, new clients receive HTTP 503 until capacity becomes available.
 - Rate-limit state is stored in application memory and is not shared across multiple workers or instances.
 - API-key authentication is not a replacement for full identity and access management.
 - Local HTTP is not encrypted for remote deployments.

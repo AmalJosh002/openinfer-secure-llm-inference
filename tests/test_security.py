@@ -663,3 +663,457 @@ def test_unexpected_inference_error_returns_500_and_releases_slot(
     )
     assert main.active_inferences == 0
     assert main.ACTIVE_INFERENCES._value.get() == active_before
+
+
+def test_oversized_stream_without_content_length_returns_413():
+    async def run_test():
+        downstream_called = False
+        sent_messages = []
+        chunks = [
+            {
+                "type": "http.request",
+                "body": b"x" * (main.MAX_REQUEST_BODY_BYTES + 1),
+                "more_body": False
+            }
+        ]
+
+        async def receive():
+            return chunks.pop(0)
+
+        async def send(message):
+            sent_messages.append(message)
+
+        async def downstream(scope, receive, send):
+            nonlocal downstream_called
+            downstream_called = True
+
+        middleware = main.RequestSizeLimitMiddleware(
+            downstream,
+            max_body_size=main.MAX_REQUEST_BODY_BYTES
+        )
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "headers": [],
+            "path": "/v1/generate"
+        }
+
+        await middleware(scope, receive, send)
+
+        assert downstream_called is False
+        assert sent_messages[0]["status"] == 413
+        assert b"Request body too large" in sent_messages[1]["body"]
+
+    asyncio.run(run_test())
+
+
+def test_streamed_body_exceeding_limit_across_chunks_returns_413():
+    async def run_test():
+        downstream_called = False
+        sent_messages = []
+        chunks = [
+            {
+                "type": "http.request",
+                "body": b"a" * 10000,
+                "more_body": True
+            },
+            {
+                "type": "http.request",
+                "body": b"b" * 7000,
+                "more_body": False
+            }
+        ]
+
+        async def receive():
+            return chunks.pop(0)
+
+        async def send(message):
+            sent_messages.append(message)
+
+        async def downstream(scope, receive, send):
+            nonlocal downstream_called
+            downstream_called = True
+
+        middleware = main.RequestSizeLimitMiddleware(
+            downstream,
+            max_body_size=main.MAX_REQUEST_BODY_BYTES
+        )
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "headers": [],
+            "path": "/v1/generate"
+        }
+
+        await middleware(scope, receive, send)
+
+        assert downstream_called is False
+        assert sent_messages[0]["status"] == 413
+
+    asyncio.run(run_test())
+
+
+def test_request_body_at_exact_size_limit_reaches_application():
+    async def run_test():
+        downstream_called = False
+        sent_messages = []
+        chunks = [{
+            "type": "http.request",
+            "body": b"x" * main.MAX_REQUEST_BODY_BYTES,
+            "more_body": False
+        }]
+
+        async def receive():
+            return chunks.pop(0)
+
+        async def send(message):
+            sent_messages.append(message)
+
+        async def downstream(scope, receive, send):
+            nonlocal downstream_called
+            downstream_called = True
+            replayed = await receive()
+            assert len(replayed["body"]) == main.MAX_REQUEST_BODY_BYTES
+
+        middleware = main.RequestSizeLimitMiddleware(
+            downstream,
+            max_body_size=main.MAX_REQUEST_BODY_BYTES
+        )
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "headers": [],
+            "path": "/v1/generate"
+        }
+
+        await middleware(scope, receive, send)
+
+        assert downstream_called is True
+
+    asyncio.run(run_test())
+
+
+def test_empty_api_key_returns_401(client):
+    response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": ""},
+        json={"prompt": "Hello"}
+    )
+
+    assert response.status_code == 401
+
+
+def test_duplicate_api_key_headers_are_rejected(client, monkeypatch):
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeAsyncClient)
+
+    response = client.post(
+        "/v1/generate",
+        headers=[
+            ("X-API-Key", "test-secret-key"),
+            ("X-API-Key", "wrong-key")
+        ],
+        json={"prompt": "Hello"}
+    )
+
+    assert response.status_code == 401
+
+
+def test_failed_authentication_does_not_consume_rate_limit(
+    client,
+    monkeypatch
+):
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeAsyncClient)
+
+    for _ in range(5):
+        response = client.post(
+            "/v1/generate",
+            headers={"X-API-Key": "wrong-key"},
+            json={"prompt": "Hello"}
+        )
+        assert response.status_code == 401
+
+    for _ in range(5):
+        response = client.post(
+            "/v1/generate",
+            headers={"X-API-Key": "test-secret-key"},
+            json={"prompt": "Hello"}
+        )
+        assert response.status_code == 200
+
+
+
+def test_missing_server_api_key_fails_closed(client, monkeypatch):
+    monkeypatch.setattr(main, "API_KEY", None)
+
+    inference_response = client.post(
+        "/v1/generate",
+        headers={"X-API-Key": "test-secret-key"},
+        json={"prompt": "Hello"}
+    )
+
+    metrics_response = client.get(
+        "/metrics",
+        headers={"X-API-Key": "test-secret-key"}
+    )
+
+    assert inference_response.status_code == 503
+    assert metrics_response.status_code == 503
+    assert inference_response.json()["detail"] == (
+        "API authentication is not configured"
+    )
+    assert metrics_response.json()["detail"] == (
+        "API authentication is not configured"
+    )
+
+
+def test_forwarded_ip_headers_cannot_bypass_rate_limit(
+    client,
+    monkeypatch
+):
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeAsyncClient)
+
+    for index in range(5):
+        response = client.post(
+            "/v1/generate",
+            headers={
+                "X-API-Key": "test-secret-key",
+                "X-Forwarded-For": f"198.51.100.{index + 1}",
+                "X-Real-IP": f"203.0.113.{index + 1}"
+            },
+            json={"prompt": "Hello"}
+        )
+
+        assert response.status_code == 200
+
+    response = client.post(
+        "/v1/generate",
+        headers={
+            "X-API-Key": "test-secret-key",
+            "X-Forwarded-For": "192.0.2.100",
+            "X-Real-IP": "192.0.2.200"
+        },
+        json={"prompt": "Hello"}
+    )
+
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers
+
+
+def test_sensitive_api_key_and_prompt_are_not_logged(
+    client,
+    monkeypatch,
+    tmp_path
+):
+    from logging.handlers import RotatingFileHandler
+
+    secret = "unique-test-api-secret-928374"
+    prompt = "unique-sensitive-prompt-192837"
+
+    test_log = tmp_path / "security-test.log"
+    handler = RotatingFileHandler(test_log, encoding="utf-8")
+    handler.setFormatter(
+        main.logging.Formatter("%(levelname)s | %(message)s")
+    )
+
+    monkeypatch.setattr(main, "API_KEY", secret)
+    monkeypatch.setattr(main.logger, "handlers", [handler])
+    monkeypatch.setattr(main.logger, "propagate", False)
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeAsyncClient)
+
+    try:
+        response = client.post(
+            "/v1/generate",
+            headers={"X-API-Key": secret},
+            json={"prompt": prompt}
+        )
+
+        assert response.status_code == 200
+
+        handler.flush()
+        logged_content = test_log.read_text()
+
+        assert secret not in logged_content
+        assert prompt not in logged_content
+
+    finally:
+        handler.close()
+
+
+def test_connection_failure_does_not_log_sensitive_data(
+    client,
+    monkeypatch,
+    tmp_path
+):
+    import httpx
+    from logging.handlers import RotatingFileHandler
+
+    secret = "failure-test-secret-827364"
+    prompt = "failure-test-private-prompt-928374"
+    exception_marker = "internal-connection-detail-736281"
+
+    test_log = tmp_path / "failure-security-test.log"
+    handler = RotatingFileHandler(test_log, encoding="utf-8")
+    handler.setFormatter(
+        main.logging.Formatter("%(levelname)s | %(message)s")
+    )
+
+    monkeypatch.setattr(main, "API_KEY", secret)
+    monkeypatch.setattr(main.logger, "handlers", [handler])
+    monkeypatch.setattr(main.logger, "propagate", False)
+
+    class FailingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectError(exception_marker)
+
+    monkeypatch.setattr(
+        main.httpx,
+        "AsyncClient",
+        FailingAsyncClient
+    )
+
+    try:
+        response = client.post(
+            "/v1/generate",
+            headers={"X-API-Key": secret},
+            json={"prompt": prompt}
+        )
+
+        assert response.status_code == 503
+
+        handler.flush()
+        logged_content = test_log.read_text()
+
+        assert "ollama_connection_error" in logged_content
+        assert secret not in logged_content
+        assert prompt not in logged_content
+        assert exception_marker not in logged_content
+
+    finally:
+        handler.close()
+
+
+def test_rate_limiter_removes_expired_client_entries(
+    client,
+    monkeypatch
+):
+    from collections import deque
+    from starlette.requests import Request
+
+    monkeypatch.setattr(main.time, "monotonic", lambda: 200.0)
+
+    main.request_history.clear()
+    main.request_history["192.0.2.10"] = deque([100.0, 110.0])
+    main.request_history["192.0.2.20"] = deque([190.0])
+
+    # Trigger periodic cleanup on this request.
+    monkeypatch.setattr(main, "rate_limit_checks", 99)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/generate",
+        "headers": [],
+        "client": ("192.0.2.30", 12345),
+        "server": ("127.0.0.1", 8000),
+        "scheme": "http",
+    }
+
+    request = Request(scope)
+
+    asyncio.run(main.enforce_rate_limit(request))
+
+    assert "192.0.2.10" not in main.request_history
+    assert "192.0.2.20" in main.request_history
+    assert "192.0.2.30" in main.request_history
+
+
+def test_rate_limiter_enforces_client_tracking_capacity(monkeypatch):
+    from collections import deque
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    monkeypatch.setattr(main, "MAX_TRACKED_CLIENTS", 2)
+    monkeypatch.setattr(main.time, "monotonic", lambda: 200.0)
+
+    main.request_history.clear()
+    main.request_history["192.0.2.10"] = deque([190.0])
+    main.request_history["192.0.2.20"] = deque([190.0])
+    monkeypatch.setattr(main, "rate_limit_checks", 1)
+
+    def make_request(client_ip):
+        return Request({
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/generate",
+            "headers": [],
+            "client": (client_ip, 12345),
+            "server": ("127.0.0.1", 8000),
+            "scheme": "http"
+        })
+
+    async def run_test():
+        # Existing client remains allowed.
+        await main.enforce_rate_limit(
+            make_request("192.0.2.10")
+        )
+
+        # A new client cannot exceed the tracking capacity.
+        with pytest.raises(HTTPException) as exc_info:
+            await main.enforce_rate_limit(
+                make_request("192.0.2.30")
+            )
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.headers["Retry-After"] == "5"
+
+    asyncio.run(run_test())
+
+    assert len(main.request_history) == 2
+    assert "192.0.2.30" not in main.request_history
+
+
+def test_rate_limiter_admits_new_client_after_expired_entry_cleanup(
+    monkeypatch
+):
+    from collections import deque
+    from starlette.requests import Request
+
+    monkeypatch.setattr(main, "MAX_TRACKED_CLIENTS", 2)
+    monkeypatch.setattr(main.time, "monotonic", lambda: 200.0)
+
+    main.request_history.clear()
+    main.request_history["192.0.2.10"] = deque([100.0])
+    main.request_history["192.0.2.20"] = deque([190.0])
+
+    # The next check triggers cleanup.
+    monkeypatch.setattr(main, "rate_limit_checks", 99)
+
+    request = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/generate",
+        "headers": [],
+        "client": ("192.0.2.30", 12345),
+        "server": ("127.0.0.1", 8000),
+        "scheme": "http"
+    })
+
+    asyncio.run(main.enforce_rate_limit(request))
+
+    assert "192.0.2.10" not in main.request_history
+    assert "192.0.2.20" in main.request_history
+    assert "192.0.2.30" in main.request_history
+    assert len(main.request_history) == 2
